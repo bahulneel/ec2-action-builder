@@ -1,5 +1,27 @@
 # EC2 Github Action Builder
 
+## Changelog (fork modifications)
+
+This repository is a fork of [unblocked/ec2-action-builder](https://github.com/unblocked/ec2-action-builder) (Apache-2.0). Modified source files include a copyright notice at the top of the file.
+
+### Multi instance type and subnet CreateFleet launches
+
+- `ec2_instance_type` and `ec2_subnet_id` accept comma-separated lists. A single value keeps the original `RunInstances` behaviour.
+- When more than one instance type **or** subnet is supplied, the action launches via EC2 **CreateFleet** (`Type: instant`): it creates a temporary launch template (AMI, user data, security group, IAM instance profile, tags, optional root volume, TTL behaviour), adds launch-template overrides for every instance-type × subnet combination, requests total capacity `1`, and uses **Spot** with allocation strategy `price-capacity-optimized` when `ec2_spot_instance_strategy` is not `None`. `SpotOnly` never falls back to on-demand when using CreateFleet.
+- Action outputs `ec2-instance-type` and `ec2-subnet-id` report what AWS selected.
+- CreateFleet `Errors` are surfaced in the workflow log when no capacity is available.
+
+### Additional IAM permissions (multi-value / CreateFleet)
+
+Grant these on the role or user that calls the action (in addition to the existing permissions in [docs/CrossAccountIAM.md](./docs/CrossAccountIAM.md)):
+
+- `ec2:CreateFleet`
+- `ec2:CreateLaunchTemplate`
+- `ec2:DeleteLaunchTemplate`
+- `ec2:DescribeLaunchTemplates`
+- `ec2:CreateTags` (for launch template tags; instance/volume tags still use `ec2:CreateAction` = `RunInstances` where applicable)
+- `iam:PassRole` on the EC2 instance profile role when `ec2_iam_instance_profile` is set
+
 ## IMPORTANT NOTE: NextChapterSoftware Github Org has been renamed to "unblocked"
 
 Please update all workflows with our new Github org name.
@@ -87,7 +109,8 @@ Sources:
 - `EC2 AMI ID` for your desired instance type in the region ([Ubuntu AMI Locator](https://cloud-images.ubuntu.com/locator/ec2/))
   - **Important Note:** Only Ubuntu, Amazon Linux and Debian AMIs have been tested
   - To find AMIs **_for other operating systems follow instructions_** [here](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/finding-an-ami.html)
-- `EC2 Subnet ID` for any subnet with internet access (Can be private with NAT)
+- `EC2 Subnet ID` for any subnet with internet access (Can be private with NAT). For better Spot availability you may pass several subnet ids as a comma-separated list (see [Changelog](#changelog-fork-modifications)).
+- `EC2 instance type` may be a comma-separated list when using multi-AZ / multi-type CreateFleet spot placement.
 - `EC2 Security Group ID` for any security group which allows all outbound traffic (Default configuration for an empty Security Group)
 
 Note: The security group does not require any in-bound rules. You can add in-bound rules based on your needs (e.g open SSH port 22)

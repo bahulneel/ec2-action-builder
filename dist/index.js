@@ -6,6 +6,12 @@
 
 "use strict";
 
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
     var desc = Object.getOwnPropertyDescriptor(m, k);
@@ -33,6 +39,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.ActionConfig = void 0;
 const core = __importStar(__nccwpck_require__(2186));
 const github = __importStar(__nccwpck_require__(5438));
+const lists_1 = __nccwpck_require__(2080);
 class ActionConfig {
     constructor() {
         // AWS account and credentials params
@@ -56,7 +63,11 @@ class ActionConfig {
         this.githubApiRetryDelay =
             parseInt(core.getInput("github_api_retry_delay"), 10) || 10;
         // Ec2 params
-        this.ec2InstanceType = core.getInput("ec2_instance_type");
+        this.ec2InstanceTypes = (0, lists_1.parseCommaSeparatedList)(core.getInput("ec2_instance_type"));
+        if (this.ec2InstanceTypes.length === 0) {
+            throw new Error("ec2_instance_type must contain at least one instance type");
+        }
+        this.ec2InstanceType = this.ec2InstanceTypes[0];
         this.ec2AmiId = core.getInput("ec2_ami_id");
         this.ec2IamInstanceProfile = core.getInput("ec2_iam_instance_profile");
         this.ec2InstanceRootDiskSizeGB = core.getInput("ec2_root_disk_size_gb");
@@ -64,7 +75,11 @@ class ActionConfig {
         this.ec2InstanceIamRole = core.getInput("ec2_instance_iam_role");
         this.ec2InstanceTags = core.getInput("ec2_instance_tags");
         this.ec2InstanceTtl = core.getInput("ec2_instance_ttl");
-        this.ec2SubnetId = core.getInput("ec2_subnet_id");
+        this.ec2SubnetIds = (0, lists_1.parseCommaSeparatedList)(core.getInput("ec2_subnet_id"));
+        if (this.ec2SubnetIds.length === 0) {
+            throw new Error("ec2_subnet_id must contain at least one subnet id");
+        }
+        this.ec2SubnetId = this.ec2SubnetIds[0];
         this.ec2SecurityGroupId = core.getInput("ec2_security_group_id");
         this.ec2SpotInstanceStrategy = core
             .getInput("ec2_spot_instance_strategy")
@@ -81,6 +96,12 @@ exports.ActionConfig = ActionConfig;
 
 "use strict";
 
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
     var desc = Object.getOwnPropertyDescriptor(m, k);
@@ -117,6 +138,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.Ec2Instance = void 0;
 const _ = __importStar(__nccwpck_require__(250));
 const client_ec2_1 = __nccwpck_require__(3802);
+const fleet_1 = __nccwpck_require__(4540);
 const client_sts_1 = __nccwpck_require__(2209);
 const core = __importStar(__nccwpck_require__(2186));
 const userdata_1 = __nccwpck_require__(4214);
@@ -511,6 +533,154 @@ class Ec2Instance {
             }
         });
     }
+    usesCreateFleet() {
+        return (0, fleet_1.shouldUseCreateFleet)(this.config.ec2InstanceTypes, this.config.ec2SubnetIds);
+    }
+    launchTemplateName() {
+        return `ec2-action-builder-${this.config.githubJobId}-${Date.now()}`;
+    }
+    buildLaunchTemplateData() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const userData = new userdata_1.UserData(this.config);
+            const launchTemplateData = {
+                ImageId: this.config.ec2AmiId,
+                IamInstanceProfile: this.config.ec2IamInstanceProfile
+                    ? { Name: this.config.ec2IamInstanceProfile }
+                    : undefined,
+                InstanceInitiatedShutdownBehavior: "terminate",
+                SecurityGroupIds: [this.config.ec2SecurityGroupId],
+                TagSpecifications: [
+                    {
+                        ResourceType: "instance",
+                        Tags: this.tags,
+                    },
+                    {
+                        ResourceType: "volume",
+                        Tags: this.tags,
+                    },
+                ],
+                UserData: yield userData.getUserData(),
+            };
+            const sizeGB = parseInt(this.config.ec2InstanceRootDiskSizeGB.trim(), 10) || 0;
+            if (sizeGB > 0) {
+                const deviceInfo = yield this.getRootDeviceInfo(this.config.ec2AmiId);
+                if (!deviceInfo || !(deviceInfo === null || deviceInfo === void 0 ? void 0 : deviceInfo.isEbs)) {
+                    throw Error(`${this.config.ec2AmiId} must support EBS as volume type`);
+                }
+                launchTemplateData.BlockDeviceMappings = [
+                    {
+                        DeviceName: deviceInfo.deviceName,
+                        Ebs: {
+                            VolumeSize: Number(this.config.ec2InstanceRootDiskSizeGB),
+                            VolumeType: this.config.ec2InstanceRootDiskEbsClass,
+                            DeleteOnTermination: true,
+                        },
+                    },
+                ];
+            }
+            return launchTemplateData;
+        });
+    }
+    createEphemeralLaunchTemplate() {
+        var _a, _b, _c, _d;
+        return __awaiter(this, void 0, void 0, function* () {
+            const client = yield this.getEc2Client();
+            const launchTemplateName = this.launchTemplateName();
+            const params = {
+                LaunchTemplateName: launchTemplateName,
+                LaunchTemplateData: yield this.buildLaunchTemplateData(),
+                TagSpecifications: [
+                    {
+                        ResourceType: "launch-template",
+                        Tags: this.tags,
+                    },
+                ],
+            };
+            try {
+                const response = yield client.createLaunchTemplate(params);
+                const launchTemplateId = (_a = response.LaunchTemplate) === null || _a === void 0 ? void 0 : _a.LaunchTemplateId;
+                const version = (_d = (_c = (_b = response.LaunchTemplate) === null || _b === void 0 ? void 0 : _b.LatestVersionNumber) === null || _c === void 0 ? void 0 : _c.toString()) !== null && _d !== void 0 ? _d : "$Latest";
+                if (!launchTemplateId) {
+                    throw new Error("CreateLaunchTemplate did not return a template id");
+                }
+                return {
+                    launchTemplateId,
+                    launchTemplateName,
+                    launchTemplateVersion: version,
+                };
+            }
+            catch (error) {
+                core.error("Failed to create launch template for CreateFleet");
+                throw error;
+            }
+        });
+    }
+    deleteLaunchTemplateByName(launchTemplateName) {
+        return __awaiter(this, void 0, void 0, function* () {
+            const client = yield this.getEc2Client();
+            try {
+                yield client.deleteLaunchTemplate({
+                    LaunchTemplateName: launchTemplateName,
+                });
+                core.info(`Deleted launch template ${launchTemplateName}`);
+            }
+            catch (error) {
+                core.warning(`Failed to delete launch template ${launchTemplateName}: ${error}`);
+            }
+        });
+    }
+    formatCreateFleetErrors(errors) {
+        return errors
+            .map((entry) => {
+            var _a, _b;
+            const code = (_a = entry.ErrorCode) !== null && _a !== void 0 ? _a : "UnknownError";
+            const message = (_b = entry.ErrorMessage) !== null && _b !== void 0 ? _b : "No error message";
+            return `${code}: ${message}`;
+        })
+            .join("; ");
+    }
+    launchWithCreateFleet() {
+        var _a, _b, _c, _d, _e, _f;
+        return __awaiter(this, void 0, void 0, function* () {
+            const useSpot = (0, fleet_1.fleetUsesSpotCapacity)(this.config.ec2SpotInstanceStrategy);
+            core.info(`Launching EC2 instance via CreateFleet (instant, ${useSpot ? "spot" : "on-demand"}) across ${this.config.ec2InstanceTypes.length} instance type(s) and ${this.config.ec2SubnetIds.length} subnet(s)`);
+            let launchTemplateName;
+            try {
+                const launchTemplate = yield this.createEphemeralLaunchTemplate();
+                launchTemplateName = launchTemplate.launchTemplateName;
+                const client = yield this.getEc2Client();
+                const fleetInput = (0, fleet_1.buildInstantCreateFleetInput)({
+                    launchTemplateId: launchTemplate.launchTemplateId,
+                    launchTemplateVersion: launchTemplate.launchTemplateVersion,
+                    instanceTypes: this.config.ec2InstanceTypes,
+                    subnetIds: this.config.ec2SubnetIds,
+                    useSpot,
+                });
+                const fleetResult = yield client.createFleet(fleetInput);
+                if (fleetResult.Errors && fleetResult.Errors.length > 0) {
+                    const message = this.formatCreateFleetErrors(fleetResult.Errors);
+                    core.error(`CreateFleet reported errors: ${message}`);
+                    throw new Error(`CreateFleet could not fulfill capacity (${message})`);
+                }
+                const fleetInstance = (_a = fleetResult.Instances) === null || _a === void 0 ? void 0 : _a[0];
+                const instanceId = (_b = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceIds) === null || _b === void 0 ? void 0 : _b[0];
+                if (!instanceId) {
+                    core.error("CreateFleet succeeded but returned no instance id");
+                    throw new Error("CreateFleet returned no running instance");
+                }
+                const override = (_c = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.LaunchTemplateAndOverrides) === null || _c === void 0 ? void 0 : _c.Overrides;
+                const instanceType = (_e = (_d = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceType) !== null && _d !== void 0 ? _d : override === null || override === void 0 ? void 0 : override.InstanceType) !== null && _e !== void 0 ? _e : this.config.ec2InstanceType;
+                const subnetId = (_f = override === null || override === void 0 ? void 0 : override.SubnetId) !== null && _f !== void 0 ? _f : this.config.ec2SubnetId;
+                core.info(`CreateFleet launched instance ${instanceId} (${instanceType} in subnet ${subnetId})`);
+                return { instanceId, instanceType, subnetId };
+            }
+            finally {
+                if (launchTemplateName) {
+                    yield this.deleteLaunchTemplateByName(launchTemplateName);
+                }
+            }
+        });
+    }
     getRootDeviceInfo(amiId) {
         return __awaiter(this, void 0, void 0, function* () {
             const client = yield this.getEc2Client();
@@ -536,6 +706,72 @@ class Ec2Instance {
     }
 }
 exports.Ec2Instance = Ec2Instance;
+
+
+/***/ }),
+
+/***/ 4540:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.fleetUsesSpotCapacity = exports.shouldUseCreateFleet = exports.buildInstantCreateFleetInput = exports.buildFleetLaunchTemplateOverrides = void 0;
+function buildFleetLaunchTemplateOverrides(instanceTypes, subnetIds) {
+    const overrides = [];
+    for (const subnetId of subnetIds) {
+        for (const instanceType of instanceTypes) {
+            overrides.push({
+                InstanceType: instanceType,
+                SubnetId: subnetId,
+            });
+        }
+    }
+    return overrides;
+}
+exports.buildFleetLaunchTemplateOverrides = buildFleetLaunchTemplateOverrides;
+function buildInstantCreateFleetInput(params) {
+    const targetCapacityType = params.useSpot
+        ? "spot"
+        : "on-demand";
+    const input = {
+        Type: "instant",
+        LaunchTemplateConfigs: [
+            {
+                LaunchTemplateSpecification: {
+                    LaunchTemplateId: params.launchTemplateId,
+                    Version: params.launchTemplateVersion,
+                },
+                Overrides: buildFleetLaunchTemplateOverrides(params.instanceTypes, params.subnetIds),
+            },
+        ],
+        TargetCapacitySpecification: {
+            TotalTargetCapacity: 1,
+            DefaultTargetCapacityType: targetCapacityType,
+        },
+    };
+    if (params.useSpot) {
+        input.SpotOptions = {
+            AllocationStrategy: "price-capacity-optimized",
+        };
+    }
+    return input;
+}
+exports.buildInstantCreateFleetInput = buildInstantCreateFleetInput;
+function shouldUseCreateFleet(instanceTypes, subnetIds) {
+    return instanceTypes.length > 1 || subnetIds.length > 1;
+}
+exports.shouldUseCreateFleet = shouldUseCreateFleet;
+function fleetUsesSpotCapacity(ec2SpotInstanceStrategy) {
+    return ec2SpotInstanceStrategy.toLowerCase() !== "none";
+}
+exports.fleetUsesSpotCapacity = fleetUsesSpotCapacity;
 
 
 /***/ }),
@@ -977,6 +1213,12 @@ exports.GithubClient = GithubClient;
 
 "use strict";
 
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
     var desc = Object.getOwnPropertyDescriptor(m, k);
@@ -1015,64 +1257,77 @@ const ec2_1 = __nccwpck_require__(2886);
 const core = __importStar(__nccwpck_require__(2186));
 const github_1 = __nccwpck_require__(1294);
 const utils_1 = __nccwpck_require__(1316);
-function setOutput(label, ec2InstanceId) {
+function setOutput(label, ec2InstanceId, ec2InstanceType, ec2SubnetId) {
     core.setOutput("label", label);
     core.setOutput("ec2-instance-id", ec2InstanceId);
+    core.setOutput("ec2-instance-type", ec2InstanceType);
+    core.setOutput("ec2-subnet-id", ec2SubnetId);
+}
+function spotStrategiesForConfig(ec2SpotInstanceStrategy) {
+    switch (ec2SpotInstanceStrategy) {
+        case "maxperformance": {
+            core.info("Ec2 spot instance strategy is set to 'MaxPerformance' with 'SpotOnly' and 'None' as fallback");
+            return ["MaxPerformance", "SpotOnly"];
+        }
+        case "besteffort": {
+            core.info("Ec2 spot instance strategy is set to 'BestEffort' with 'None' as fallback");
+            return ["BestEffort", "none"];
+        }
+        default: {
+            core.info(`Ec2 spot instance strategy is set to ${ec2SpotInstanceStrategy}`);
+            return [ec2SpotInstanceStrategy];
+        }
+    }
+}
+function launchSingleSubnetInstance(config, ec2Client) {
+    var _a;
+    return __awaiter(this, void 0, void 0, function* () {
+        const ec2SpotStrategies = spotStrategiesForConfig(config.ec2SpotInstanceStrategy);
+        let instanceId = "";
+        let instanceType = config.ec2InstanceType;
+        const subnetId = config.ec2SubnetId;
+        for (const ec2Strategy of ec2SpotStrategies) {
+            core.info(`Starting instance with ${ec2Strategy} strategy`);
+            const instanceConfig = yield ec2Client.getInstanceConfiguration(ec2Strategy);
+            try {
+                const response = yield ec2Client.runInstances(instanceConfig);
+                if ((response === null || response === void 0 ? void 0 : response.length) && response.length > 0 && response[0].InstanceId) {
+                    instanceId = response[0].InstanceId;
+                    instanceType =
+                        (_a = response[0].InstanceType) !== null && _a !== void 0 ? _a : config.ec2InstanceType;
+                    break;
+                }
+            }
+            catch (error) {
+                if ((error === null || error === void 0 ? void 0 : error.name) &&
+                    error.name === "InsufficientInstanceCapacity" &&
+                    ec2SpotStrategies.length > 0 &&
+                    ec2Strategy.toLocaleUpperCase() != "none") {
+                    core.warning("Failed to create instance due to 'InsufficientInstanceCapacity', trying fallback strategy next");
+                }
+                else {
+                    throw error;
+                }
+            }
+        }
+        if (!instanceId) {
+            core.error("Failed to get ID of running instance");
+            throw Error("Failed to get ID of running instance");
+        }
+        return { instanceId, instanceType, subnetId };
+    });
 }
 function start() {
     return __awaiter(this, void 0, void 0, function* () {
         const config = new config_1.ActionConfig();
         const ec2Client = new ec2_1.Ec2Instance(config);
         const ghClient = new github_1.GithubClient(config);
-        var ec2SpotStrategies;
-        switch (config.ec2SpotInstanceStrategy) {
-            case "maxperformance": {
-                ec2SpotStrategies = ["MaxPerformance", "SpotOnly"];
-                core.info("Ec2 spot instance strategy is set to 'MaxPerformance' with 'SpotOnly' and 'None' as fallback");
-                break;
-            }
-            case "besteffort": {
-                ec2SpotStrategies = ["BestEffort", "none"];
-                core.info("Ec2 spot instance strategy is set to 'BestEffort' with 'None' as fallback");
-                break;
-            }
-            default: {
-                ec2SpotStrategies = [config.ec2SpotInstanceStrategy];
-                core.info(`Ec2 spot instance strategy is set to ${config.ec2SpotInstanceStrategy}`);
-            }
-        }
-        var instanceId = "";
-        for (const ec2Strategy of ec2SpotStrategies) {
-            core.info(`Starting instance with ${ec2Strategy} strategy`);
-            // Get instance config
-            const instanceConfig = yield ec2Client.getInstanceConfiguration(ec2Strategy);
-            try {
-                // Start instance
-                const response = (yield ec2Client.runInstances(instanceConfig));
-                if ((response === null || response === void 0 ? void 0 : response.length) && response.length > 0 && response[0].InstanceId) {
-                    instanceId = response[0].InstanceId;
-                    break;
-                }
-            }
-            catch (error) {
-                if ((error === null || error === void 0 ? void 0 : error.name) && error.name === "InsufficientInstanceCapacity" && ec2SpotStrategies.length > 0 && ec2Strategy.toLocaleUpperCase() != "none")
-                    core.warning("Failed to create instance due to 'InsufficientInstanceCapacity', trying fallback strategy next");
-                else
-                    throw error;
-            }
-        }
-        if (instanceId)
-            yield ec2Client.waitForInstanceRunningStatus(instanceId);
-        else {
-            core.error("Failed to get ID of running instance");
-            throw Error("Failed to get ID of running instance");
-        }
-        if (instanceId)
-            yield ghClient.pollForRunnerCreation([config.githubActionRunnerLabel]);
-        else {
-            core.error("Instance failed to register with Github Actions");
-            throw Error("Instance failed to register with Github Actions");
-        }
+        const launchResult = ec2Client.usesCreateFleet()
+            ? yield ec2Client.launchWithCreateFleet()
+            : yield launchSingleSubnetInstance(config, ec2Client);
+        yield ec2Client.waitForInstanceRunningStatus(launchResult.instanceId);
+        yield ghClient.pollForRunnerCreation([config.githubActionRunnerLabel]);
+        setOutput(config.githubActionRunnerLabel, launchResult.instanceId, launchResult.instanceType, launchResult.subnetId);
     });
 }
 function stop() {
@@ -1085,7 +1340,9 @@ function stop() {
             const instanceId = yield ec2Client.getInstancesForTags();
             if (instanceId === null || instanceId === void 0 ? void 0 : instanceId.InstanceId)
                 yield ec2Client.terminateInstances(instanceId === null || instanceId === void 0 ? void 0 : instanceId.InstanceId);
-            const result = yield ghClient.removeRunnerWithLabels([config.githubActionRunnerLabel]);
+            const result = yield ghClient.removeRunnerWithLabels([
+                config.githubActionRunnerLabel,
+            ]);
             if (result)
                 core.info("Finished instance cleanup");
             else
@@ -1099,16 +1356,41 @@ function stop() {
 (function () {
     return __awaiter(this, void 0, void 0, function* () {
         try {
-            start();
+            yield start();
         }
         catch (error) {
-            stop();
+            yield stop();
             (0, utils_1.assertIsError)(error);
             core.error(error);
             core.setFailed(error.message);
         }
     });
 })();
+
+
+/***/ }),
+
+/***/ 2080:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.parseCommaSeparatedList = void 0;
+/** Parse a comma-separated input into trimmed, non-empty tokens. */
+function parseCommaSeparatedList(value) {
+    return value
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+}
+exports.parseCommaSeparatedList = parseCommaSeparatedList;
 
 
 /***/ }),

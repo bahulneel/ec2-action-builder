@@ -42,7 +42,7 @@ inputs:
     required: false
     default: '10'
   ec2_instance_type:
-    description: 'Ec2 instance type'
+    description: 'EC2 instance type, or comma-separated list of types for CreateFleet placement (single value behaves as before)'
     required: true
   ec2_ami_id:
     description: 'Ec2 ami ID'
@@ -74,7 +74,7 @@ inputs:
     description: 'Security group id'
     required: true
   ec2_subnet_id:
-    description: 'Subnet id'
+    description: 'Subnet id, or comma-separated list of subnet ids for multi-AZ CreateFleet placement (single value behaves as before)'
     required: true
   ec2_spot_instance_strategy:
     description: >
@@ -86,6 +86,15 @@ inputs:
 
     required: false
     default: "none"
+outputs:
+  label:
+    description: 'GitHub Actions runner label for the started job'
+  ec2-instance-id:
+    description: 'EC2 instance id of the launched runner'
+  ec2-instance-type:
+    description: 'EC2 instance type selected for the launched runner'
+  ec2-subnet-id:
+    description: 'Subnet id where the launched runner instance was placed'
 runs:
   using: 'node20'
   main: 'dist/index.js'

@@ -1,3 +1,10 @@
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
+
 import { ConfigInterface } from "../config/config";
 import * as _ from "lodash";
 import { AwsCredentialIdentity } from "@smithy/types";
@@ -8,7 +15,14 @@ import {
   _InstanceType,
   RunInstancesCommandInput,
   DescribeImagesCommand,
+  RequestLaunchTemplateData,
+  CreateLaunchTemplateCommandInput,
 } from "@aws-sdk/client-ec2";
+import {
+  buildInstantCreateFleetInput,
+  fleetUsesSpotCapacity,
+  shouldUseCreateFleet,
+} from "./fleet";
 import { STS } from "@aws-sdk/client-sts";
 import * as core from "@actions/core";
 import { UserData } from "./userdata";
@@ -456,6 +470,193 @@ export class Ec2Instance {
     } catch (error) {
       core.error(`Failed terminate instance ${instanceId}`);
       throw error;
+    }
+  }
+
+  usesCreateFleet(): boolean {
+    return shouldUseCreateFleet(
+      this.config.ec2InstanceTypes,
+      this.config.ec2SubnetIds
+    );
+  }
+
+  launchTemplateName(): string {
+    return `ec2-action-builder-${this.config.githubJobId}-${Date.now()}`;
+  }
+
+  async buildLaunchTemplateData(): Promise<RequestLaunchTemplateData> {
+    const userData = new UserData(this.config);
+
+    const launchTemplateData: RequestLaunchTemplateData = {
+      ImageId: this.config.ec2AmiId,
+      IamInstanceProfile: this.config.ec2IamInstanceProfile
+        ? { Name: this.config.ec2IamInstanceProfile }
+        : undefined,
+      InstanceInitiatedShutdownBehavior: "terminate",
+      SecurityGroupIds: [this.config.ec2SecurityGroupId],
+      TagSpecifications: [
+        {
+          ResourceType: "instance",
+          Tags: this.tags,
+        },
+        {
+          ResourceType: "volume",
+          Tags: this.tags,
+        },
+      ],
+      UserData: await userData.getUserData(),
+    };
+
+    const sizeGB =
+      parseInt(this.config.ec2InstanceRootDiskSizeGB.trim(), 10) || 0;
+    if (sizeGB > 0) {
+      const deviceInfo = await this.getRootDeviceInfo(this.config.ec2AmiId);
+
+      if (!deviceInfo || !deviceInfo?.isEbs) {
+        throw Error(`${this.config.ec2AmiId} must support EBS as volume type`);
+      }
+
+      launchTemplateData.BlockDeviceMappings = [
+        {
+          DeviceName: deviceInfo.deviceName,
+          Ebs: {
+            VolumeSize: Number(this.config.ec2InstanceRootDiskSizeGB),
+            VolumeType: this.config.ec2InstanceRootDiskEbsClass as VolumeType,
+            DeleteOnTermination: true,
+          },
+        },
+      ];
+    }
+
+    return launchTemplateData;
+  }
+
+  async createEphemeralLaunchTemplate(): Promise<{
+    launchTemplateId: string;
+    launchTemplateName: string;
+    launchTemplateVersion: string;
+  }> {
+    const client = await this.getEc2Client();
+    const launchTemplateName = this.launchTemplateName();
+    const params: CreateLaunchTemplateCommandInput = {
+      LaunchTemplateName: launchTemplateName,
+      LaunchTemplateData: await this.buildLaunchTemplateData(),
+      TagSpecifications: [
+        {
+          ResourceType: "launch-template",
+          Tags: this.tags,
+        },
+      ],
+    };
+
+    try {
+      const response = await client.createLaunchTemplate(params);
+      const launchTemplateId = response.LaunchTemplate?.LaunchTemplateId;
+      const version =
+        response.LaunchTemplate?.LatestVersionNumber?.toString() ?? "$Latest";
+      if (!launchTemplateId) {
+        throw new Error("CreateLaunchTemplate did not return a template id");
+      }
+      return {
+        launchTemplateId,
+        launchTemplateName,
+        launchTemplateVersion: version,
+      };
+    } catch (error) {
+      core.error("Failed to create launch template for CreateFleet");
+      throw error;
+    }
+  }
+
+  async deleteLaunchTemplateByName(launchTemplateName: string): Promise<void> {
+    const client = await this.getEc2Client();
+    try {
+      await client.deleteLaunchTemplate({
+        LaunchTemplateName: launchTemplateName,
+      });
+      core.info(`Deleted launch template ${launchTemplateName}`);
+    } catch (error) {
+      core.warning(
+        `Failed to delete launch template ${launchTemplateName}: ${error}`
+      );
+    }
+  }
+
+  formatCreateFleetErrors(
+    errors: { ErrorCode?: string; ErrorMessage?: string; LaunchTemplateAndOverrides?: unknown }[]
+  ): string {
+    return errors
+      .map((entry) => {
+        const code = entry.ErrorCode ?? "UnknownError";
+        const message = entry.ErrorMessage ?? "No error message";
+        return `${code}: ${message}`;
+      })
+      .join("; ");
+  }
+
+  async launchWithCreateFleet(): Promise<{
+    instanceId: string;
+    instanceType: string;
+    subnetId: string;
+  }> {
+    const useSpot = fleetUsesSpotCapacity(this.config.ec2SpotInstanceStrategy);
+    core.info(
+      `Launching EC2 instance via CreateFleet (instant, ${
+        useSpot ? "spot" : "on-demand"
+      }) across ${this.config.ec2InstanceTypes.length} instance type(s) and ${
+        this.config.ec2SubnetIds.length
+      } subnet(s)`
+    );
+
+    let launchTemplateName: string | undefined;
+    try {
+      const launchTemplate = await this.createEphemeralLaunchTemplate();
+      launchTemplateName = launchTemplate.launchTemplateName;
+
+      const client = await this.getEc2Client();
+      const fleetInput = buildInstantCreateFleetInput({
+        launchTemplateId: launchTemplate.launchTemplateId,
+        launchTemplateVersion: launchTemplate.launchTemplateVersion,
+        instanceTypes: this.config.ec2InstanceTypes,
+        subnetIds: this.config.ec2SubnetIds,
+        useSpot,
+      });
+
+      const fleetResult = await client.createFleet(fleetInput);
+
+      if (fleetResult.Errors && fleetResult.Errors.length > 0) {
+        const message = this.formatCreateFleetErrors(fleetResult.Errors);
+        core.error(`CreateFleet reported errors: ${message}`);
+        throw new Error(
+          `CreateFleet could not fulfill capacity (${message})`
+        );
+      }
+
+      const fleetInstance = fleetResult.Instances?.[0];
+      const instanceId = fleetInstance?.InstanceIds?.[0];
+      if (!instanceId) {
+        core.error("CreateFleet succeeded but returned no instance id");
+        throw new Error("CreateFleet returned no running instance");
+      }
+
+      const override =
+        fleetInstance?.LaunchTemplateAndOverrides?.Overrides;
+      const instanceType =
+        fleetInstance?.InstanceType ??
+        override?.InstanceType ??
+        this.config.ec2InstanceType;
+      const subnetId =
+        override?.SubnetId ?? this.config.ec2SubnetId;
+
+      core.info(
+        `CreateFleet launched instance ${instanceId} (${instanceType} in subnet ${subnetId})`
+      );
+
+      return { instanceId, instanceType, subnetId };
+    } finally {
+      if (launchTemplateName) {
+        await this.deleteLaunchTemplateByName(launchTemplateName);
+      }
     }
   }
 

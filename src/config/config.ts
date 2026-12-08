@@ -1,5 +1,13 @@
+/**
+ * Modifications copyright 2025 bahulneel/ec2-action-builder contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Derived from unblocked/ec2-action-builder (Apache-2.0).
+ */
+
 import * as core from "@actions/core";
 import * as github from "@actions/github";
+import { parseCommaSeparatedList } from "../utils/lists";
 
 export interface ConfigInterface {
   awsAccessKeyId: string;
@@ -20,6 +28,7 @@ export interface ConfigInterface {
   githubApiRetryDelay: number;
 
   ec2InstanceType: string;
+  ec2InstanceTypes: string[];
   ec2AmiId: string;
   ec2IamInstanceProfile: string;
   ec2InstanceRootDiskSizeGB: string;
@@ -29,6 +38,7 @@ export interface ConfigInterface {
   ec2InstanceTtl: string;
   ec2SecurityGroupId: string;
   ec2SubnetId: string;
+  ec2SubnetIds: string[];
   ec2SpotInstanceStrategy: string;
 }
 
@@ -51,6 +61,7 @@ export class ActionConfig implements ConfigInterface {
   githubApiRetryDelay: number;
 
   ec2InstanceType: string;
+  ec2InstanceTypes: string[];
   ec2AmiId: string;
   ec2IamInstanceProfile: string;
   ec2InstanceRootDiskSizeGB: string;
@@ -60,6 +71,7 @@ export class ActionConfig implements ConfigInterface {
   ec2InstanceTtl: string;
   ec2SecurityGroupId: string;
   ec2SubnetId: string;
+  ec2SubnetIds: string[];
   ec2SpotInstanceStrategy: string;
 
   constructor() {
@@ -95,7 +107,13 @@ export class ActionConfig implements ConfigInterface {
       parseInt(core.getInput("github_api_retry_delay"), 10) || 10;
 
     // Ec2 params
-    this.ec2InstanceType = core.getInput("ec2_instance_type");
+    this.ec2InstanceTypes = parseCommaSeparatedList(
+      core.getInput("ec2_instance_type")
+    );
+    if (this.ec2InstanceTypes.length === 0) {
+      throw new Error("ec2_instance_type must contain at least one instance type");
+    }
+    this.ec2InstanceType = this.ec2InstanceTypes[0];
     this.ec2AmiId = core.getInput("ec2_ami_id");
     this.ec2IamInstanceProfile = core.getInput("ec2_iam_instance_profile");
     this.ec2InstanceRootDiskSizeGB = core.getInput("ec2_root_disk_size_gb");
@@ -103,7 +121,11 @@ export class ActionConfig implements ConfigInterface {
     this.ec2InstanceIamRole = core.getInput("ec2_instance_iam_role");
     this.ec2InstanceTags = core.getInput("ec2_instance_tags");
     this.ec2InstanceTtl = core.getInput("ec2_instance_ttl");
-    this.ec2SubnetId = core.getInput("ec2_subnet_id");
+    this.ec2SubnetIds = parseCommaSeparatedList(core.getInput("ec2_subnet_id"));
+    if (this.ec2SubnetIds.length === 0) {
+      throw new Error("ec2_subnet_id must contain at least one subnet id");
+    }
+    this.ec2SubnetId = this.ec2SubnetIds[0];
     this.ec2SecurityGroupId = core.getInput("ec2_security_group_id");
     this.ec2SpotInstanceStrategy = core
       .getInput("ec2_spot_instance_strategy")

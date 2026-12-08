@@ -21,9 +21,18 @@
                 "ec2:describeSpotPriceHistory",
                 "pricing:GetProducts",
                 "pricing:GetAttributeValues",
-                "ec2:DescribeImages"
+                "ec2:DescribeImages",
+                "ec2:CreateFleet",
+                "ec2:CreateLaunchTemplate",
+                "ec2:DeleteLaunchTemplate",
+                "ec2:DescribeLaunchTemplates"
             ],
             "Resource": "*",
+            "Effect": "Allow"
+        },
+        {
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::TARGET_ACCOUNT_ID:role/EC2_INSTANCE_PROFILE_ROLE_NAME",
             "Effect": "Allow"
         },
         {
