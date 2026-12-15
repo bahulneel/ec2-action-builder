@@ -423,7 +423,7 @@ export class Ec2Instance {
     const filters: FilterInterface[] = [];
     for (const tag of this.tags) {
       filters.push({
-        Name: tag.Key,
+        Name: `tag:${tag.Key}`,
         Values: [tag.Value],
       });
     }
@@ -582,6 +582,20 @@ export class Ec2Instance {
     }
   }
 
+  findLaunchedFleetInstance(fleetResult: {
+    Instances?: {
+      InstanceIds?: string[];
+      InstanceType?: string;
+      LaunchTemplateAndOverrides?: {
+        Overrides?: { InstanceType?: string; SubnetId?: string };
+      };
+    }[];
+  }) {
+    return fleetResult.Instances?.find(
+      (entry) => entry.InstanceIds && entry.InstanceIds.length > 0
+    );
+  }
+
   formatCreateFleetErrors(
     errors: { ErrorCode?: string; ErrorMessage?: string; LaunchTemplateAndOverrides?: unknown }[]
   ): string {
@@ -624,19 +638,35 @@ export class Ec2Instance {
 
       const fleetResult = await client.createFleet(fleetInput);
 
+      const fleetInstance = this.findLaunchedFleetInstance(fleetResult);
+      const instanceId = fleetInstance?.InstanceIds?.[0];
+
       if (fleetResult.Errors && fleetResult.Errors.length > 0) {
-        const message = this.formatCreateFleetErrors(fleetResult.Errors);
-        core.error(`CreateFleet reported errors: ${message}`);
-        throw new Error(
-          `CreateFleet could not fulfill capacity (${message})`
-        );
+        for (const entry of fleetResult.Errors) {
+          const code = entry.ErrorCode ?? "UnknownError";
+          const message = entry.ErrorMessage ?? "No error message";
+          core.warning(`CreateFleet error: ${code}: ${message}`);
+        }
+        if (!instanceId) {
+          const message = this.formatCreateFleetErrors(fleetResult.Errors);
+          core.error(
+            `CreateFleet could not fulfill capacity (${message})`
+          );
+          throw new Error(
+            `CreateFleet could not fulfill capacity (${message})`
+          );
+        }
       }
 
-      const fleetInstance = fleetResult.Instances?.[0];
-      const instanceId = fleetInstance?.InstanceIds?.[0];
       if (!instanceId) {
+        const errorDetail =
+          fleetResult.Errors && fleetResult.Errors.length > 0
+            ? this.formatCreateFleetErrors(fleetResult.Errors)
+            : "no errors reported";
         core.error("CreateFleet succeeded but returned no instance id");
-        throw new Error("CreateFleet returned no running instance");
+        throw new Error(
+          `CreateFleet returned no running instance (${errorDetail})`
+        );
       }
 
       const override =

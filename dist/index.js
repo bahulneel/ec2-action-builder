@@ -484,7 +484,7 @@ class Ec2Instance {
             const filters = [];
             for (const tag of this.tags) {
                 filters.push({
-                    Name: tag.Key,
+                    Name: `tag:${tag.Key}`,
                     Values: [tag.Value],
                 });
             }
@@ -629,6 +629,10 @@ class Ec2Instance {
             }
         });
     }
+    findLaunchedFleetInstance(fleetResult) {
+        var _a;
+        return (_a = fleetResult.Instances) === null || _a === void 0 ? void 0 : _a.find((entry) => entry.InstanceIds && entry.InstanceIds.length > 0);
+    }
     formatCreateFleetErrors(errors) {
         return errors
             .map((entry) => {
@@ -640,7 +644,7 @@ class Ec2Instance {
             .join("; ");
     }
     launchWithCreateFleet() {
-        var _a, _b, _c, _d, _e, _f;
+        var _a, _b, _c, _d, _e, _f, _g;
         return __awaiter(this, void 0, void 0, function* () {
             const useSpot = (0, fleet_1.fleetUsesSpotCapacity)(this.config.ec2SpotInstanceStrategy);
             core.info(`Launching EC2 instance via CreateFleet (instant, ${useSpot ? "spot" : "on-demand"}) across ${this.config.ec2InstanceTypes.length} instance type(s) and ${this.config.ec2SubnetIds.length} subnet(s)`);
@@ -657,20 +661,30 @@ class Ec2Instance {
                     useSpot,
                 });
                 const fleetResult = yield client.createFleet(fleetInput);
+                const fleetInstance = this.findLaunchedFleetInstance(fleetResult);
+                const instanceId = (_a = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceIds) === null || _a === void 0 ? void 0 : _a[0];
                 if (fleetResult.Errors && fleetResult.Errors.length > 0) {
-                    const message = this.formatCreateFleetErrors(fleetResult.Errors);
-                    core.error(`CreateFleet reported errors: ${message}`);
-                    throw new Error(`CreateFleet could not fulfill capacity (${message})`);
+                    for (const entry of fleetResult.Errors) {
+                        const code = (_b = entry.ErrorCode) !== null && _b !== void 0 ? _b : "UnknownError";
+                        const message = (_c = entry.ErrorMessage) !== null && _c !== void 0 ? _c : "No error message";
+                        core.warning(`CreateFleet error: ${code}: ${message}`);
+                    }
+                    if (!instanceId) {
+                        const message = this.formatCreateFleetErrors(fleetResult.Errors);
+                        core.error(`CreateFleet could not fulfill capacity (${message})`);
+                        throw new Error(`CreateFleet could not fulfill capacity (${message})`);
+                    }
                 }
-                const fleetInstance = (_a = fleetResult.Instances) === null || _a === void 0 ? void 0 : _a[0];
-                const instanceId = (_b = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceIds) === null || _b === void 0 ? void 0 : _b[0];
                 if (!instanceId) {
+                    const errorDetail = fleetResult.Errors && fleetResult.Errors.length > 0
+                        ? this.formatCreateFleetErrors(fleetResult.Errors)
+                        : "no errors reported";
                     core.error("CreateFleet succeeded but returned no instance id");
-                    throw new Error("CreateFleet returned no running instance");
+                    throw new Error(`CreateFleet returned no running instance (${errorDetail})`);
                 }
-                const override = (_c = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.LaunchTemplateAndOverrides) === null || _c === void 0 ? void 0 : _c.Overrides;
-                const instanceType = (_e = (_d = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceType) !== null && _d !== void 0 ? _d : override === null || override === void 0 ? void 0 : override.InstanceType) !== null && _e !== void 0 ? _e : this.config.ec2InstanceType;
-                const subnetId = (_f = override === null || override === void 0 ? void 0 : override.SubnetId) !== null && _f !== void 0 ? _f : this.config.ec2SubnetId;
+                const override = (_d = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.LaunchTemplateAndOverrides) === null || _d === void 0 ? void 0 : _d.Overrides;
+                const instanceType = (_f = (_e = fleetInstance === null || fleetInstance === void 0 ? void 0 : fleetInstance.InstanceType) !== null && _e !== void 0 ? _e : override === null || override === void 0 ? void 0 : override.InstanceType) !== null && _f !== void 0 ? _f : this.config.ec2InstanceType;
+                const subnetId = (_g = override === null || override === void 0 ? void 0 : override.SubnetId) !== null && _g !== void 0 ? _g : this.config.ec2SubnetId;
                 core.info(`CreateFleet launched instance ${instanceId} (${instanceType} in subnet ${subnetId})`);
                 return { instanceId, instanceType, subnetId };
             }
